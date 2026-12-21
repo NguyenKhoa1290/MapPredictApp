@@ -211,12 +211,12 @@ def call_model(messages, config, *, response_kind='assistant'):
     effort = config.get('ASSISTANT_EFFORT', 'auto')
     if config.get('ASSISTANT_PROVIDER') == 'gemini' and config['ASSISTANT_MODEL'] == 'gemini-3.1-pro':
         effort = {'auto': 'low', 'high': 'medium'}.get(effort, effort)
-    if effort != 'auto':
+    if effort != 'auto' and config.get('ASSISTANT_PROVIDER') != 'opencode':
         payload['reasoning_effort'] = effort
     body = json.dumps(payload, ensure_ascii=False).encode()
-    headers = {'Content-Type': 'application/json'}
+    headers = {'Content-Type': 'application/json', 'User-Agent': 'GeoPlanAI/1.0'}
     path = config.get('ASSISTANT_SECRET_FILE')
-    if config.get('ASSISTANT_PROVIDER') == 'compatible':
+    if config.get('ASSISTANT_PROVIDER') in ('compatible', 'opencode'):
         if config.get('ASSISTANT_API_KEY'):
             headers['Authorization'] = 'Bearer ' + config['ASSISTANT_API_KEY']
     elif path:
@@ -237,6 +237,10 @@ def call_model(messages, config, *, response_kind='assistant'):
         content = payload['choices'][0]['message']['content']
         return json_object(content) if response_kind == 'filters' else model_result(content)
     except HTTPError as error:
+        if config.get('ASSISTANT_PROVIDER') == 'opencode':
+            raise PredictionError('OPENCODE_UNAVAILABLE',
+                'OpenCode đã giới hạn lượt dùng model miễn phí. Kiểm tra quyền sử dụng hoặc hạn mức trong tài khoản OpenCode'
+                if error.code in (403, 429) else 'OpenCode chưa trả lời được, hãy thử lại sau', error.code) from None
         try:
             code = json.loads(error.read(8192)).get('error', {}).get('code')
         except Exception:
@@ -370,7 +374,7 @@ def preview(path, dxf, csv, options, config, resources=None):
     revision = options.get('model_revision')
     if revision is not None and revision != config.get('ASSISTANT_MODEL_REVISION'):
         raise PredictionError('MODEL_CHANGED', 'Model đã thay đổi, hãy kiểm tra lựa chọn và gửi lại yêu cầu', 409)
-    call_timeout = 320 if is_long_running(config['ASSISTANT_MODEL']) else 80
+    call_timeout = 320 if is_long_running(config['ASSISTANT_MODEL']) or config.get('ASSISTANT_PROVIDER') == 'opencode' else 80
     diagnostics = config.get('ASSISTANT_DIAGNOSTICS', {})
     diagnostics.update(model=config['ASSISTANT_MODEL'], phase='prepare', phase_started=time.monotonic())
     deadline = time.monotonic() + call_timeout + 10
@@ -379,6 +383,8 @@ def preview(path, dxf, csv, options, config, resources=None):
     if re.fullmatch(r'[A-Za-z0-9_-]{16,128}', conversation):
         config['ASSISTANT_CONVERSATION'] = conversation
     effort = options.get('effort', 'auto')
+    if config.get('ASSISTANT_PROVIDER') == 'opencode':
+        effort = 'auto'
     if config.get('ASSISTANT_PROVIDER') == 'gemini' and config['ASSISTANT_MODEL'] == 'gemini-3.1-pro' and effort == 'auto':
         effort = 'low'
     if effort not in ('auto', 'low', 'medium', 'high'):

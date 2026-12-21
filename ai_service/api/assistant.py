@@ -77,16 +77,18 @@ def limits():
 @assistant_api.get('/status')
 def status():
     from ..services.ai_settings import load, is_argon, argon_availability, COOKIE_MESSAGE, supported_efforts, model_revision
-    modes = load(current_app.config)['models']
+    settings = load(current_app.config)
+    modes = {'fast': settings['llm']} if settings.get('llm') else settings['models']
     needs_local_argon = any(row['provider'] == 'gemini' and is_argon(row['model']) for row in modes.values())
     availability = argon_availability(current_app.config) if current_app.config['ASSISTANT_ENABLED'] and needs_local_argon else 'unknown'
     return jsonify(data={'enabled': current_app.config['ASSISTANT_ENABLED'],
+                         'single_model': bool(settings.get('llm')),
                          'modes': [{'id': key, 'label': modes[key]['label'], 'requires_passcode': key == 'smart' or is_argon(modes[key]['model']),
                                     'efforts': supported_efforts(modes[key]),
                                     'model_revision': model_revision(modes[key]),
                                     'availability': availability if modes[key]['provider'] == 'gemini' and is_argon(modes[key]['model']) else 'ready',
                                     'message': COOKIE_MESSAGE if availability == 'cookie_required' and modes[key]['provider'] == 'gemini' and is_argon(modes[key]['model']) else ''}
-                                   for key in ('fast', 'smart')],
+                                   for key in modes],
                          'retrieval': 'qdrant_keyword',
                          'features': ['dxf_references', 'dxf_gzip', 'full_csv'],
                          'model': current_app.config['ASSISTANT_MODEL'], 'apply': 'preview_required',

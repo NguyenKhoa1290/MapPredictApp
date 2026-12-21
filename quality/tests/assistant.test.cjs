@@ -554,6 +554,21 @@ test('context button compacts chat without attachments or workspace mutations', 
     } finally { f.close(); }
 });
 
+test('single model hides mode and effort controls and normalizes the request', async () => {
+    const f = fixture({ enabled: true, single_model: true, modes: [
+        { id: 'fast', efforts: ['auto'], model_revision: 'opencode-route', requires_passcode: false }
+    ] });
+    try {
+        f.setTableProposal({ token: null, edits: [], scores: [] });
+        await f.submit();
+        assert.equal(f.get('model-picker').hidden, true);
+        assert.equal(f.get('passcode-label').hidden, true);
+        const form = f.calls.find(call => call.url.endsWith('/preview')).options.body;
+        assert.equal(form.get('mode'), 'fast');
+        assert.equal(form.get('effort'), 'auto');
+    } finally { f.close(); }
+});
+
 test('switching models A to B to A rotates sessions and preserves visible history', async () => {
     const status = { enabled: true, modes: [
         { id: 'fast', efforts: ['low', 'high'], model_revision: 'route-a' },

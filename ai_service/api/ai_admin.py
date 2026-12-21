@@ -137,6 +137,12 @@ def gemini_request(action='', body=None, accounts=False):
 
 @admin_api.get('/state')
 def state():
+    settings = ai_settings.load(current_app.config)
+    if settings.get('llm'):
+        return jsonify(data={'csrf': g.admin_session['csrf'], 'settings': ai_settings.public(settings),
+                             'gemini': {'state': 'inactive'}, 'account_pool': {'accounts': []},
+                             'services': ['web-portal', 'ai-assistant', 'qdrant'],
+                             'embedding_enabled': current_app.config.get('ASSISTANT_EMBEDDING_ENABLED', False)})
     try:
         session = gemini_request()
     except Exception:
@@ -160,9 +166,21 @@ def settings():
         raise PredictionError('INVALID_SETTINGS', str(error), 400) from None
 
 
+@admin_api.post('/opencode')
+def configure_opencode():
+    from ..services.opencode import configure
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        raise PredictionError('INVALID_SETTINGS', 'Cấu hình OpenCode không hợp lệ', 400)
+    try:
+        return jsonify(data=configure(current_app.config, body))
+    except ValueError as error:
+        raise PredictionError('INVALID_SETTINGS', str(error), 400) from None
+
+
 @admin_api.post('/tools/<action>')
 def tools(action):
-    if action not in ('model-test', 'embedding-test', 'retrieval-test', 'session-import', 'session-refresh', 'accounts-import', 'accounts-scan', 'accounts-refresh', 'pro-passcode'):
+    if action not in ('opencode-models', 'model-test', 'embedding-test', 'retrieval-test', 'session-import', 'session-refresh', 'accounts-import', 'accounts-scan', 'accounts-refresh', 'pro-passcode'):
         raise PredictionError('UNKNOWN_ACTION', 'Thao tác không hợp lệ', 404)
     body = request.get_json(silent=True) or {}
     if not isinstance(body, dict):
@@ -170,7 +188,14 @@ def tools(action):
     if not TOOL_LOCK.acquire(blocking=False):
         raise PredictionError('ADMIN_BUSY', 'Đang xử lý công cụ khác', 429)
     try:
-        if action == 'pro-passcode':
+        if action == 'opencode-models':
+            from ..services.opencode import free_models
+            saved = ai_settings.load(current_app.config).get('llm') or {}
+            key = body.get('api_key') or saved.get('api_key', '')
+            if not isinstance(key, str) or not key or len(key) > 2048 or any(c in key for c in '\r\n'):
+                raise PredictionError('INVALID_SETTINGS', 'Nhập API key OpenCode hợp lệ', 400)
+            result = {'models': free_models(key)}
+        elif action == 'pro-passcode':
             try:
                 result = ai_settings.set_passcode(current_app.config, body.get('passcode'), disable=body.get('disable') is True)
             except ValueError as error:

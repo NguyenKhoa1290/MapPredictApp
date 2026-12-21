@@ -1058,6 +1058,16 @@ Chờ thiết kế hệ thống mới từ người dùng. Sau khi nhận, đố
 - Lưu và khôi phục cấu hình Thông minh, giữ passcode cho Thông minh và Argon, API ngoài không kiểm tra cookie nội bộ hoặc nhận khóa service nội bộ
 - Bản chống nghẽn 344dd72c đã được CI thông qua và tự triển khai thành công trên VPS
 
+## 2026-12-21 Chuyển sang OpenCode một model
+
+- Thêm cấu hình llm riêng cho OpenCode, chọn một model trong quản trị, API key chỉ lưu ở service và bị loại khỏi phản hồi quản trị
+- Tải danh mục từ OpenCode, chỉ chấp nhận model chat có giá input và output được khai báo bằng 0, không tự chọn model trả phí
+- Khi bật OpenCode, chatbot bỏ bộ chọn Nhanh, Thông minh, effort và passcode, các client cũ được đưa về model chung
+- Giữ system prompt, kiểm tra JSON và thao tác duyệt thay đổi hiện có
+- Thử trực tiếp từ VPS với Big Pickle, MiMo-V2.6-Flash Free và DeepSeek V4.1 Flash Free đều nhận 429 FreeUsageLimitError
+- Tài liệu OpenCode hiện giới hạn free-tier chat cho OpenCode, API key đọc được danh mục chưa có nghĩa gọi inference miễn phí được từ ứng dụng khác
+- Giao diện báo rõ giới hạn OpenCode, không fallback sang Gemini hay model trả phí
+
 ## 2026-11-18 Kiểm tra 504 khi 3.1 Pro nhận nội dung dài
 
 - Người dùng xác nhận 504 ở cả Thấp và Cao khi gửi nội dung dài

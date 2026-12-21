@@ -777,6 +777,11 @@ export function installAssistant(ctx) {
       if (!payload.data?.enabled) notice.textContent = 'Chatbot chưa được bật trên máy chủ';
       gzipSupported = Array.isArray(payload.data?.features) && payload.data.features.includes('dxf_gzip');
       if (Array.isArray(payload.data?.modes)) {
+        if (payload.data.single_model) {
+          get('mode').value = 'fast';
+          preferredEffort = 'auto';
+        }
+        modelPicker.hidden = !!payload.data.single_model;
         for (const mode of payload.data.modes) {
           if (typeof mode.model_revision === 'string') modelRevisions.set(mode.id, mode.model_revision);
         }

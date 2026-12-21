@@ -10,7 +10,8 @@ async function readAdminResponse(response: Response) {
 }
 
 type Model = { label: string; provider: 'gemini' | 'compatible'; model: string; url: string; api_key?: string; has_api_key?: boolean; clear_api_key?: boolean };
-type Settings = { models: Record<'fast' | 'smart', Model>; embedding: { url: string; model: string } };
+type FreeModel = { id: string; name: string };
+type Settings = { models: Record<'fast' | 'smart', Model>; embedding: { url: string; model: string }; llm?: { model: string; has_api_key?: boolean; free_models: FreeModel[] } };
 type Pool = { accounts: { id: string; label: string; email?: string | null; models?: string[]; checked_at?: number; rotated_at?: number; rotation_checked_at?: number; renewal_state?: 'renewed' | 'not_renewed' | null; refresh_attempt_at?: number; status: string; usage?: { current_5h?: { used_percent: number | null; reset_at?: string }; weekly?: { used_percent: number | null; reset_at?: string } } }[]; unavailable?: boolean;
   maintenance?: { poll_interval_seconds: number; rotate_interval_seconds: number; repair_cooldown_seconds: number } };
 type State = { csrf: string; settings: Settings; gemini: { state: string; checked_at?: number; rotated_at?: number }; account_pool?: Pool; pro_access?: { configured: boolean }; services: string[]; embedding_enabled?: boolean };
@@ -39,11 +40,15 @@ export function AiAdmin() {
   const [notice, setNotice] = useState('');
   const [result, setResult] = useState('');
   const [busy, setBusy] = useState(false);
+  const [openCodeKey, setOpenCodeKey] = useState('');
+  const [freeModels, setFreeModels] = useState<FreeModel[]>([]);
+  const [openCodeModel, setOpenCodeModel] = useState('');
+  const visibleTabs = settings?.llm ? adminTabs.filter(item => item.id === 'models' || item.id === 'embedding') : adminTabs;
   const [loading, setLoading] = useState(true);
   function clearSession() {
     cookieReadVersion.current++;
     setState(null); setSettings(null); setProCookie(''); setProPasscode('');
-    setPassword(''); setResult(''); setAccountEditor(false);
+    setPassword(''); setResult(''); setAccountEditor(false); setOpenCodeKey('');
   }
   function editAccount(identifier = '') {
     cookieReadVersion.current++;
@@ -133,20 +138,40 @@ export function AiAdmin() {
     }); }}><h2>Đăng nhập quản trị</h2><label>Mật khẩu<input type="password" autoComplete="current-password" value={password} maxLength={256} required onChange={event => setPassword(event.target.value)} /></label>
       <button className="button primary" disabled={busy}>Đăng nhập</button></form> : <>
       <div className="admin-tabs" role="tablist" aria-label="Chức năng quản trị AI">
-        {adminTabs.map((item, index) => <button key={item.id} type="button" role="tab"
+        {visibleTabs.map((item, index) => <button key={item.id} type="button" role="tab"
           id={`admin-tab-${item.id}`} aria-controls={`admin-panel-${item.id}`} aria-selected={tab === item.id}
           tabIndex={tab === item.id ? 0 : -1} onClick={() => setTab(item.id)}
           onKeyDown={event => {
-            const next = event.key === 'ArrowRight' ? (index + 1) % adminTabs.length
-              : event.key === 'ArrowLeft' ? (index + adminTabs.length - 1) % adminTabs.length
-                : event.key === 'Home' ? 0 : event.key === 'End' ? adminTabs.length - 1 : null;
+            const next = event.key === 'ArrowRight' ? (index + 1) % visibleTabs.length
+              : event.key === 'ArrowLeft' ? (index + visibleTabs.length - 1) % visibleTabs.length
+                : event.key === 'Home' ? 0 : event.key === 'End' ? visibleTabs.length - 1 : null;
             if (next === null) return;
-            event.preventDefault(); setTab(adminTabs[next].id);
-            document.getElementById(`admin-tab-${adminTabs[next].id}`)?.focus();
+            event.preventDefault(); setTab(visibleTabs[next].id);
+            document.getElementById(`admin-tab-${visibleTabs[next].id}`)?.focus();
           }}>{item.label}</button>)}
       </div>
       <div role="tabpanel" id="admin-panel-models" aria-labelledby="admin-tab-models" hidden={tab !== 'models'}>
-      <form onSubmit={event => { event.preventDefault(); action(async () => {
+      <form className="admin-card" onSubmit={event => { event.preventDefault(); action(async () => {
+        const data: Settings = await api('opencode', { api_key: openCodeKey, model: openCodeModel || settings.llm?.model });
+        setSettings(data); setState(previous => previous ? { ...previous, settings: data } : null);
+        setOpenCodeKey(''); setNotice('Đã lưu model OpenCode');
+      }); }}>
+        <h2>OpenCode</h2>
+        <label>API key<input type="password" autoComplete="new-password" value={openCodeKey} disabled={busy}
+          placeholder={settings.llm?.has_api_key ? 'Đã lưu khóa, để trống để giữ lại' : 'Nhập API key OpenCode'}
+          onChange={event => setOpenCodeKey(event.target.value)} /></label>
+        <button className="button" type="button" disabled={busy} onClick={() => action(async () => {
+          const data = await api('tools/opencode-models', { api_key: openCodeKey });
+          setFreeModels(data.models); setOpenCodeModel(data.models.some((row: FreeModel) => row.id === (openCodeModel || settings.llm?.model)) ? openCodeModel || settings.llm?.model || '' : data.models[0]?.id || '');
+        })}>Tải model miễn phí</button>
+        <label>Model<select required disabled={busy} value={openCodeModel || settings.llm?.model || ''} onChange={event => setOpenCodeModel(event.target.value)}>
+          <option value="" disabled>Chọn model</option>
+          {(freeModels.length ? freeModels : settings.llm?.free_models || []).map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
+        </select></label>
+        <div className="admin-actions"><button className="button primary" disabled={busy}>Lưu OpenCode</button>
+          <button className="button" type="button" disabled={busy || !settings.llm} onClick={() => action(() => tool('model-test'))}>Kiểm tra kết nối</button></div>
+      </form>
+      {!settings.llm && <form onSubmit={event => { event.preventDefault(); action(async () => {
         await saveSettings('models');
       }); }}>
         <div className="admin-models">{(['fast', 'smart'] as const).map(mode => {
@@ -164,7 +189,7 @@ export function AiAdmin() {
           </section>;
         })}</div>
         <button className="button primary" disabled={busy}>Lưu cấu hình</button>
-      </form>
+      </form>}
       </div>
       <div role="tabpanel" id="admin-panel-accounts" aria-labelledby="admin-tab-accounts" hidden={tab !== 'accounts'}>
       <section className="admin-card"><h2>Quyền sử dụng Thông minh</h2>

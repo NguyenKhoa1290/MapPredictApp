@@ -85,7 +85,7 @@ def argon_availability(config):
 
 
 def require_argon_cookie(config):
-    if config.get('ASSISTANT_PROVIDER') == 'compatible' or not is_argon(config['ASSISTANT_MODEL']):
+    if config.get('ASSISTANT_PROVIDER') in ('compatible', 'opencode') or not is_argon(config['ASSISTANT_MODEL']):
         return
     state = argon_availability(config)
     if state == 'cookie_required':
@@ -109,6 +109,8 @@ def load(config):
     with LOCK:
         if path and Path(path).is_file():
             saved = json.loads(Path(path).read_text(encoding='utf-8'))
+            if isinstance(saved.get('llm'), dict) and saved['llm'].get('provider') == 'opencode':
+                result['llm'] = saved['llm']
             if 'fast' in saved.get('models', {}):
                 result['models']['fast'].update(saved['models']['fast'])
                 if result['models']['fast']['provider'] == 'gemini' and result['models']['fast']['model'] in ('gemini-3.6-flash', 'gemini-3.7-flash', 'gemini-3.8-flash'):
@@ -124,6 +126,8 @@ def load(config):
 
 def public(settings):
     result = copy.deepcopy(settings)
+    if result.get('llm'):
+        result['llm']['has_api_key'] = bool(result['llm'].pop('api_key', ''))
     for row in result['models'].values():
         row['has_api_key'] = bool(row.pop('api_key', ''))
     return result
@@ -185,6 +189,8 @@ def save(config, incoming):
 
 
 def supported_efforts(row):
+    if row['provider'] == 'opencode':
+        return ['auto']
     if row['provider'] == 'gemini' and row['model'] == 'gemini-3.1-pro':
         return ['low', 'high']
     # These routes currently report Low for every supplied level.
@@ -201,15 +207,15 @@ def model_config(config, mode='fast'):
     if mode not in ('fast', 'smart'):
         raise PredictionError('INVALID_MODEL_MODE', 'Chọn chế độ Nhanh hoặc Thông minh', 400)
     settings = load(config)
-    row = settings['models'][mode]
+    row = settings.get('llm') or settings['models'][mode]
     result = dict(config)
     result.update(ASSISTANT_MODEL=row['model'], ASSISTANT_PROVIDER=row['provider'],
                   ASSISTANT_MODEL_REVISION=model_revision(row),
-                  ASSISTANT_REQUIRE_PASSCODE=mode == 'smart' or is_argon(row['model']),
+                  ASSISTANT_REQUIRE_PASSCODE=False if row['provider'] == 'opencode' else mode == 'smart' or is_argon(row['model']),
                   ASSISTANT_API_KEY=row.get('api_key', ''), ASSISTANT_RETRIEVAL_MODE='keyword',
                   ASSISTANT_EMBEDDING_URL=settings['embedding']['url'],
                   ASSISTANT_EMBEDDING_MODEL=settings['embedding']['model'],
                   ASSISTANT_SUPPORTED_EFFORTS=supported_efforts(row))
-    if row['provider'] == 'compatible':
+    if row['provider'] in ('compatible', 'opencode'):
         result['ASSISTANT_URL'] = row['url']
     return result
