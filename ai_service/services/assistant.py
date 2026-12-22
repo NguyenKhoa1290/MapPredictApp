@@ -217,7 +217,8 @@ def call_model(messages, config, *, response_kind='assistant'):
         effort = {'auto': 'low', 'high': 'medium'}.get(effort, effort)
     if groq:
         from .assistant_context import GROQ_OUTPUT_LIMIT
-        payload.update(response_format={'type': 'json_object'}, reasoning_effort='low', max_completion_tokens=GROQ_OUTPUT_LIMIT)
+        reasoning = 'none' if config['ASSISTANT_MODEL'] == 'qwen/qwen3.8-27b' else 'low'
+        payload.update(response_format={'type': 'json_object'}, reasoning_effort=reasoning, max_completion_tokens=GROQ_OUTPUT_LIMIT)
     elif effort != 'auto' and config.get('ASSISTANT_PROVIDER') != 'opencode':
         payload['reasoning_effort'] = effort
     body = json.dumps(payload, ensure_ascii=False).encode()

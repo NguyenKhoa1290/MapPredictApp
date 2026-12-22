@@ -538,6 +538,7 @@ export function installAssistant(ctx) {
       pending = {
         token: result.token,
         layerPatch: result.layer_patch,
+        layerComponent: result.layer_component === undefined ? files.layerContext?.component : result.layer_component,
         files
       };
       preview.hidden = false;
@@ -546,6 +547,7 @@ export function installAssistant(ctx) {
       if (result.create_table) preview.append(element('p', 'Tạo bảng cho ' + result.row_count + ' ô có mã xác định'));
       const list = document.createElement('ul');
       if (result.layer_patch) {
+        preview.append(element('p', pending.layerComponent || files.layerContext?.name || 'Toàn bộ file'));
         for (const [section, value] of Object.entries(result.layer_patch)) list.append(element('li', section + ': ' + JSON.stringify(value)));
       }
       for (const action of result.edits) list.append(element('li', `${action.handle} · ${action.operation}: ${JSON.stringify(action.before)} → ${JSON.stringify(action.value)}${action.reason ? '\n' + action.reason : ''}`));
@@ -677,7 +679,7 @@ export function installAssistant(ctx) {
         if (plan.layerPatch) {
           if (!plan.files.layerContext) throw new Error('Chưa chọn layer');
           await window.assistantWorkspace.stage({ layerChange: {
-            id: plan.files.layerContext.id, component: plan.files.layerContext.component, patch: plan.layerPatch
+            id: plan.files.layerContext.id, component: plan.layerComponent, patch: plan.layerPatch
           } });
           plan.staged = true;
           restoreDraftReview();

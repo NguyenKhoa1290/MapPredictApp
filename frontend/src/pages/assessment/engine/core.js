@@ -974,7 +974,11 @@ export function installCore(ctx) {
         id: selected.id, name: selected.item.name, component: ctx.inspectorScope,
         crs: selected.item.crs, count: ctx.inspectorScope ? selected.groups.get(ctx.inspectorScope).count : selected.records.length,
         style: { ...ctx.activeStyle(selected) }, adjustments: { ...selected.adjustments }, opacity: selected.opacity,
-        components: [...selected.groups.values()].slice(0, 60).map(group => ({ name: group.name, count: group.count })),
+        fileStyle: { ...selected.style },
+        components: [...selected.groups.values()].map(group => ({
+          name: group.name, count: group.count, ...(group.visible ? {} : { visible: false }),
+          ...(Object.keys(group.style).length ? { style: { ...group.style } } : {})
+        })),
         samples: samples.map(record => ({ type: record.feature.geometry.type,
           properties: Object.fromEntries(Object.entries(record.feature.properties || {}).slice(0, 16).map(([key, value]) => [key.slice(0, 64), String(value).slice(0, 160)])) }))
       } : null;

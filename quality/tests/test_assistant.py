@@ -55,6 +55,19 @@ class AssistantTests(unittest.TestCase):
             'dxf': (io.BytesIO(self.dxf), 'test.dxf')})
         self.assertEqual(response.status_code, 400)
 
+    def test_inspector_can_target_another_component_in_the_same_file(self):
+        data = {'scope': 'map', 'inspector': 'true', 'message': 'Change widths',
+                'layer_context': json.dumps({'id': 'cad-1', 'component': 'roads',
+                                             'components': [{'name': 'roads'}, {'name': 'water'}]})}
+        proposal = {'answer': 'Preview', 'layer_component': 'water', 'layer_patch': {'style': {'weight': 3}}}
+        with patch.object(assistant, 'call_model', return_value=proposal):
+            result = self.client.post('/api/v1/assistant/preview', data=data)
+            self.assertEqual(result.status_code, 200, result.json)
+            self.assertEqual(result.json['data']['layer_component'], 'water')
+            proposal['layer_component'] = 'unknown'
+            result = self.client.post('/api/v1/assistant/preview', data=data)
+            self.assertEqual(result.status_code, 400, result.json)
+
     def setUp(self):
         RATES.clear()
         doc = ezdxf.new('R2010')
