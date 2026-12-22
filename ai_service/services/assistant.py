@@ -202,7 +202,11 @@ def rules(document):
 
 
 def call_model(messages, config, *, response_kind='assistant'):
-    if response_kind == 'assistant':
+    groq = config.get('ASSISTANT_PROVIDER') == 'groq'
+    if response_kind == 'assistant' and groq:
+        from .assistant_prompt import GROQ_CONTRACT
+        messages = [{'role': 'system', 'content': GROQ_CONTRACT}, *messages]
+    elif response_kind == 'assistant':
         from .assistant_prompt import with_response_contract
         messages = with_response_contract(messages)
     base = config['ASSISTANT_URL'].rstrip('/')
@@ -211,12 +215,15 @@ def call_model(messages, config, *, response_kind='assistant'):
     effort = config.get('ASSISTANT_EFFORT', 'auto')
     if config.get('ASSISTANT_PROVIDER') == 'gemini' and config['ASSISTANT_MODEL'] == 'gemini-3.1-pro':
         effort = {'auto': 'low', 'high': 'medium'}.get(effort, effort)
-    if effort != 'auto' and config.get('ASSISTANT_PROVIDER') != 'opencode':
+    if groq:
+        from .assistant_context import GROQ_OUTPUT_LIMIT
+        payload.update(response_format={'type': 'json_object'}, reasoning_effort='low', max_completion_tokens=GROQ_OUTPUT_LIMIT)
+    elif effort != 'auto' and config.get('ASSISTANT_PROVIDER') != 'opencode':
         payload['reasoning_effort'] = effort
     body = json.dumps(payload, ensure_ascii=False).encode()
     headers = {'Content-Type': 'application/json', 'User-Agent': 'GeoPlanAI/1.0'}
     path = config.get('ASSISTANT_SECRET_FILE')
-    if config.get('ASSISTANT_PROVIDER') in ('compatible', 'opencode'):
+    if config.get('ASSISTANT_PROVIDER') in ('compatible', 'opencode', 'groq'):
         if config.get('ASSISTANT_API_KEY'):
             headers['Authorization'] = 'Bearer ' + config['ASSISTANT_API_KEY']
     elif path:
@@ -237,6 +244,13 @@ def call_model(messages, config, *, response_kind='assistant'):
         content = payload['choices'][0]['message']['content']
         return json_object(content) if response_kind == 'filters' else model_result(content)
     except HTTPError as error:
+        if groq:
+            messages = {
+                401: 'Khóa API Groq bị từ chối. Kiểm tra khóa trong trang quản trị',
+                413: 'Dữ liệu gửi đến Groq quá lớn. Hãy thu hẹp phạm vi cần xử lý',
+                429: 'Đã chạm hạn mức Groq. Hãy chờ khoảng một phút rồi thử lại',
+            }
+            raise PredictionError('GROQ_UNAVAILABLE', messages.get(error.code, 'Groq chưa trả lời được. Hãy thử lại sau'), error.code) from None
         if config.get('ASSISTANT_PROVIDER') == 'opencode':
             raise PredictionError('OPENCODE_UNAVAILABLE',
                 'OpenCode đã giới hạn lượt dùng model miễn phí. Kiểm tra quyền sử dụng hoặc hạn mức trong tài khoản OpenCode'
@@ -383,7 +397,7 @@ def preview(path, dxf, csv, options, config, resources=None):
     if re.fullmatch(r'[A-Za-z0-9_-]{16,128}', conversation):
         config['ASSISTANT_CONVERSATION'] = conversation
     effort = options.get('effort', 'auto')
-    if config.get('ASSISTANT_PROVIDER') == 'opencode':
+    if config.get('ASSISTANT_PROVIDER') in ('opencode', 'groq'):
         effort = 'auto'
     if config.get('ASSISTANT_PROVIDER') == 'gemini' and config['ASSISTANT_MODEL'] == 'gemini-3.1-pro' and effort == 'auto':
         effort = 'low'
@@ -441,16 +455,24 @@ def preview(path, dxf, csv, options, config, resources=None):
     columns = read_csv(csv, 10000, allow_empty=True, with_columns=True)[1] if csv else list(dict.fromkeys(key for row in rows for key in row))
     # Column names are sent once, including all custom fields and prediction Y.
     # Positional values avoid repeating long column names for every CSV row.
-    selected = [{'row_index': index, 'values': [row.get(column, '') for column in columns]}
-                for index, row in enumerate(rows)]
+    values = [[row.get(column, '') for column in columns] for row in rows]
+    groq = config.get('ASSISTANT_PROVIDER') == 'groq'
+    if groq:
+        # Canonical integer cells lose no text when represented as JSON numbers.
+        # Preserve padded IDs, decimal formatting and all other values as strings.
+        selected = [[int(cell) if isinstance(cell, str) and re.fullmatch(r'0|-?[1-9][0-9]{0,14}', cell) else cell
+                     for cell in row] for row in values]
+    else:
+        selected = [{'row_index': index, 'values': row} for index, row in enumerate(values)]
     context = {'scope': options.get('scope', 'legacy'), 'dxf': summary, 'rows': selected, 'row_count': len(rows),
-               'columns': columns, 'row_format': 'values_in_columns_order',
+               'columns': columns, 'row_format': 'positional_arrays' if groq else 'values_in_columns_order',
                'source_crs': options.get('crs', ''), 'web_search': options.get('web') == 'true'}
     prompt_file = config.get('ASSISTANT_PROMPT')
     instructions = Path(prompt_file).read_text(encoding='utf-8-sig') if prompt_file else PROMPT
     system = instructions + '\nTÀI LIỆU THAM KHẢO\n' + rubric
     system += '\nDXF: đối chiếu handle_prefix trong dxf.files để biết handle thuộc source_id nào, giữ nguyên handle có tiền tố file khi đề xuất sửa.'
-    system += '\nCSV: rows chứa TOÀN BỘ bảng đang nạp, mỗi rows[i].values theo đúng thứ tự columns, row_index là chỉ số gốc bắt đầu từ 0. Đọc đủ mọi dòng, không chỉ 100 dòng đầu. scores và table_edits có thể đề xuất cho toàn bộ bảng theo yêu cầu, không giới hạn 100 điểm hoặc 200 thao tác, vẫn phải đủ căn cứ và không trùng hoặc xung đột.'
+    row_values = 'rows[i]' if groq else 'rows[i].values'
+    system += f'\nCSV: rows chứa toàn bộ bảng, {row_values} theo thứ tự columns. row_index là chỉ số gốc bắt đầu từ 0. Đọc đủ mọi dòng. Chỉ đề xuất thao tác đủ căn cứ, không trùng hoặc xung đột.'
     system += '\nKẾT THÚC TÀI LIỆU. Trả JSON đúng schema, row_index và điểm/màu value là số nguyên, rule là mã ô như L9, không phải cả mô tả. Chưa áp dụng bất kỳ thay đổi nào.'
     system += '\nTách nguồn tiêu chí và hiện trạng: rule lấy từ Qdrant, còn evidence=USER/DXF/WEB cùng quote nguyên văn phải chứng minh hiện trạng của ô đất. Không dùng mô tả ngưỡng Qdrant làm bằng chứng hiện trạng. Nếu người dùng cung cấp hiện trạng thì evidence=USER và quote là một đoạn nguyên văn trong yêu cầu của họ.'
     request_context = json.dumps(context, ensure_ascii=False, separators=(',', ':'))
@@ -465,7 +487,7 @@ def preview(path, dxf, csv, options, config, resources=None):
     if remaining <= 5:
         raise PredictionError('ASSISTANT_TIMEOUT', 'Tra cứu dữ liệu quá thời gian, hãy thử lại', 503)
     from .assistant_context import bound
-    messages, context_usage = bound(messages)
+    messages, context_usage = bound(messages, groq=groq)
     model_started = time.monotonic()
     diagnostics.update(phase='model', phase_started=model_started, input_chars=sum(len(item['content']) for item in messages))
     result = call_model(messages, {**config, 'ASSISTANT_CALL_TIMEOUT': min(call_timeout, remaining)})

@@ -85,7 +85,7 @@ def argon_availability(config):
 
 
 def require_argon_cookie(config):
-    if config.get('ASSISTANT_PROVIDER') in ('compatible', 'opencode') or not is_argon(config['ASSISTANT_MODEL']):
+    if config.get('ASSISTANT_PROVIDER') in ('compatible', 'opencode', 'groq') or not is_argon(config['ASSISTANT_MODEL']):
         return
     state = argon_availability(config)
     if state == 'cookie_required':
@@ -109,7 +109,7 @@ def load(config):
     with LOCK:
         if path and Path(path).is_file():
             saved = json.loads(Path(path).read_text(encoding='utf-8'))
-            if isinstance(saved.get('llm'), dict) and saved['llm'].get('provider') == 'opencode':
+            if isinstance(saved.get('llm'), dict) and saved['llm'].get('provider') in ('opencode', 'groq'):
                 result['llm'] = saved['llm']
             if 'fast' in saved.get('models', {}):
                 result['models']['fast'].update(saved['models']['fast'])
@@ -189,7 +189,7 @@ def save(config, incoming):
 
 
 def supported_efforts(row):
-    if row['provider'] == 'opencode':
+    if row['provider'] in ('opencode', 'groq'):
         return ['auto']
     if row['provider'] == 'gemini' and row['model'] == 'gemini-3.1-pro':
         return ['low', 'high']
@@ -211,11 +211,11 @@ def model_config(config, mode='fast'):
     result = dict(config)
     result.update(ASSISTANT_MODEL=row['model'], ASSISTANT_PROVIDER=row['provider'],
                   ASSISTANT_MODEL_REVISION=model_revision(row),
-                  ASSISTANT_REQUIRE_PASSCODE=False if row['provider'] == 'opencode' else mode == 'smart' or is_argon(row['model']),
+                  ASSISTANT_REQUIRE_PASSCODE=False if row['provider'] in ('opencode', 'groq') else mode == 'smart' or is_argon(row['model']),
                   ASSISTANT_API_KEY=row.get('api_key', ''), ASSISTANT_RETRIEVAL_MODE='keyword',
                   ASSISTANT_EMBEDDING_URL=settings['embedding']['url'],
                   ASSISTANT_EMBEDDING_MODEL=settings['embedding']['model'],
                   ASSISTANT_SUPPORTED_EFFORTS=supported_efforts(row))
-    if row['provider'] in ('compatible', 'opencode'):
+    if row['provider'] in ('compatible', 'opencode', 'groq'):
         result['ASSISTANT_URL'] = row['url']
     return result

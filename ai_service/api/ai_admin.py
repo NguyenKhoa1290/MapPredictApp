@@ -166,14 +166,15 @@ def settings():
         raise PredictionError('INVALID_SETTINGS', str(error), 400) from None
 
 
-@admin_api.post('/opencode')
-def configure_opencode():
+@admin_api.post('/opencode', defaults={'provider': 'opencode'})
+@admin_api.post('/groq', defaults={'provider': 'groq'})
+def configure_llm(provider):
     from ..services.opencode import configure
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
-        raise PredictionError('INVALID_SETTINGS', 'Cấu hình OpenCode không hợp lệ', 400)
+        raise PredictionError('INVALID_SETTINGS', 'Cấu hình nhà cung cấp AI không hợp lệ', 400)
     try:
-        return jsonify(data=configure(current_app.config, body))
+        return jsonify(data=configure(current_app.config, body, provider))
     except ValueError as error:
         raise PredictionError('INVALID_SETTINGS', str(error), 400) from None
 
@@ -191,7 +192,7 @@ def tools(action):
         if action == 'opencode-models':
             from ..services.opencode import free_models
             saved = ai_settings.load(current_app.config).get('llm') or {}
-            key = body.get('api_key') or saved.get('api_key', '')
+            key = body.get('api_key') or (saved.get('api_key', '') if saved.get('provider') == 'opencode' else '')
             if not isinstance(key, str) or not key or len(key) > 2048 or any(c in key for c in '\r\n'):
                 raise PredictionError('INVALID_SETTINGS', 'Nhập API key OpenCode hợp lệ', 400)
             result = {'models': free_models(key)}

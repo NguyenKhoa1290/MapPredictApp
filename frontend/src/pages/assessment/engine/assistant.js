@@ -165,7 +165,7 @@ export function installAssistant(ctx) {
     }
     const contextButton = element('button', '0%', 'assistant-context');
     contextButton.type = 'button';
-    contextButton.setAttribute('aria-label', 'Ngữ cảnh 30k, bấm để thu gọn hội thoại');
+    contextButton.setAttribute('aria-label', 'Ngữ cảnh, bấm để thu gọn hội thoại');
     get('actions').insertBefore(contextButton, get('history-slot'));
     function updateContext() {
       const files = snapshot();
@@ -175,10 +175,11 @@ export function installAssistant(ctx) {
       const text = JSON.stringify(history) + JSON.stringify(files.layerContext || {}) + get('form').querySelector('textarea').value;
       const local = Math.ceil((new TextEncoder().encode(text).length + (files.csv?.size || 0)) / 3) + 1200;
       const used = lastContext?.used ?? local;
-      const percent = Math.min(100, Math.round(used / 30000 * 100));
+      const limit = lastContext?.limit || 30000;
+      const percent = Math.min(100, Math.round(used / limit * 100));
       contextButton.textContent = percent + '%';
       contextButton.style.setProperty('--context-percent', percent + '%');
-      contextButton.title = `Ngữ cảnh ước tính ${used.toLocaleString('vi-VN')}/30.000 token, dự phòng 4.000 token trả lời. Bấm để thu gọn hội thoại`;
+      contextButton.title = `Ngữ cảnh ước tính ${used.toLocaleString('vi-VN')}/${limit.toLocaleString('vi-VN')} token. Bấm để thu gọn hội thoại`;
       contextButton.disabled = busy || !history.length || window.assistantWorkspace.hasDraft();
     }
     let protectedModes = new Set(['smart']);

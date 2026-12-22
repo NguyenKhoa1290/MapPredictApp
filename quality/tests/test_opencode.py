@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 from ai_service.services import ai_settings, opencode, assistant
+from ai_service.services.assistant_context import bound, GROQ_OUTPUT_LIMIT
 from shared.tabular import PredictionError
 
 
@@ -52,3 +53,39 @@ class OpenCodeTests(unittest.TestCase):
             request = opener.return_value.open.call_args.args[0]
             self.assertNotIn('reasoning_effort', json.loads(request.data))
             self.assertEqual(request.get_header('Authorization'), 'Bearer private-test-key')
+
+    def test_groq_switch_uses_private_key_and_json_mode(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = {'AI_SETTINGS_FILE': str(Path(folder) / 'settings.json'), 'ASSISTANT_EMBEDDING_MODEL': 'test'}
+            with patch.object(opencode, 'free_models', return_value=[{'id': 'free', 'name': 'Free'}]):
+                opencode.configure(config, {'api_key': 'old-key', 'model': 'free'})
+            model = opencode.GROQ_MODELS[0]['id']
+            with self.assertRaises(ValueError):
+                opencode.configure(config, {'model': model}, 'groq')
+            settings = opencode.configure(config, {'api_key': 'groq-test-key', 'model': model}, 'groq')
+            self.assertNotIn('groq-test-key', json.dumps(settings))
+            loaded = ai_settings.model_config(config, 'smart')
+            self.assertFalse(loaded['ASSISTANT_REQUIRE_PASSCODE'])
+            self.assertEqual(loaded['ASSISTANT_SUPPORTED_EFFORTS'], ['auto'])
+            with patch.object(assistant, 'build_opener') as opener:
+                opener.return_value.open.side_effect = HTTPError(opencode.GROQ_BASE, 429, 'limit', {}, None)
+                with self.assertRaises(PredictionError) as caught:
+                    assistant.call_model([{'role': 'user', 'content': 'hello'}], loaded)
+                self.assertEqual(caught.exception.code, 'GROQ_UNAVAILABLE')
+                request = opener.return_value.open.call_args.args[0]
+                payload = json.loads(request.data)
+                self.assertEqual(payload['response_format'], {'type': 'json_object'})
+                self.assertEqual(payload['max_completion_tokens'], GROQ_OUTPUT_LIMIT)
+                self.assertEqual(request.full_url, opencode.GROQ_BASE + '/chat/completions')
+                self.assertEqual(request.get_header('Authorization'), 'Bearer groq-test-key')
+
+    def test_groq_budget_prunes_history_without_cutting_current_data(self):
+        system = {'role': 'system', 'content': 'Instructions'}
+        current = {'role': 'user', 'content': 'Current table and request'}
+        history = [{'role': 'user', 'content': str(index) * 4000} for index in range(6)]
+        messages, usage = bound([system, *history, current], groq=True)
+        self.assertEqual(messages[0], system)
+        self.assertEqual(messages[-1], current)
+        self.assertEqual(len(messages), 6)
+        self.assertEqual(len(messages[1]['content']), 600)
+        self.assertLess(usage['limit'], 8000)

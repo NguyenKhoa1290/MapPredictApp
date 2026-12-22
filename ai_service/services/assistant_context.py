@@ -8,22 +8,30 @@ from shared.tabular import PredictionError
 
 LIMIT = 30000
 INPUT_LIMIT = 26000  # Reserve approximately 4k tokens for the answer.
+GROQ_INPUT_LIMIT = 5500
+GROQ_OUTPUT_LIMIT = 2048
 
 
 def estimate(value):
     return math.ceil(len(str(value).encode('utf-8')) / 3)
 
 
-def bound(messages):
-    from .assistant_prompt import RESPONSE_CONTRACT, TURN_REMINDER
-    overhead = estimate(RESPONSE_CONTRACT) + estimate(TURN_REMINDER)
+def bound(messages, *, groq=False, summarize=False):
+    from .assistant_prompt import GROQ_CONTRACT, RESPONSE_CONTRACT, TURN_REMINDER
+    overhead = estimate(GROQ_CONTRACT) if groq else estimate(RESPONSE_CONTRACT) + estimate(TURN_REMINDER)
     messages = list(messages)
-    while len(messages) > 2 and overhead + sum(estimate(m['content']) for m in messages) > INPUT_LIMIT:
+    input_limit = GROQ_INPUT_LIMIT if groq else INPUT_LIMIT
+    if groq and not summarize:
+        recent = [{**row, 'content': row['content'][:600]} for row in messages[1:-1][-4:]]
+        messages = [messages[0], *recent, messages[-1]]
+    while len(messages) > 2 and overhead + sum(estimate(m['content']) for m in messages) > input_limit:
         messages.pop(1)
     used = overhead + sum(estimate(m['content']) for m in messages)
-    if used > INPUT_LIMIT:
+    if used > input_limit:
+        if groq:
+            raise PredictionError('CONTEXT_TOO_LARGE', 'Dữ liệu và yêu cầu vượt ngân sách đầu vào của Groq. Hãy gửi một yêu cầu ngắn hơn hoặc xử lý một phần dữ liệu mỗi lượt', 400)
         raise PredictionError('CONTEXT_TOO_LARGE', 'Ngữ cảnh vượt 30k, hãy chọn một thành phần nhỏ hơn hoặc thu gọn hội thoại', 400)
-    return messages, {'used': used, 'limit': LIMIT, 'estimated': True}
+    return messages, {'used': used, 'limit': input_limit + GROQ_OUTPUT_LIMIT if groq else LIMIT, 'estimated': True}
 
 
 def validate_patch(patch):
@@ -73,8 +81,8 @@ def preview(options, config):
     messages[0]['content'] += ' Cho phép dịch vị trí HIỂN THỊ bằng style.east và style.north trong -100000..100000 mét, không sửa hình học DXF gốc. Đông/Bắc dương, Tây/Nam âm. Đây là tổng độ dịch so với vị trí gốc, yêu cầu dịch thêm phải cộng vào độ dịch hiện tại trong style. Chỉ dịch component đang chọn, nếu không chọn component thì dịch cả layer. Không đổi vị trí nếu người dùng chỉ yêu cầu màu.'
     messages += [{'role': row['role'], 'content': row['content']} for row in history
                  if isinstance(row, dict) and row.get('role') in ('user', 'assistant') and isinstance(row.get('content'), str)]
-    messages.append({'role': 'user', 'content': json.dumps(layer, ensure_ascii=False) + '\n' + options['message']})
-    messages, usage = bound(messages)
+    messages.append({'role': 'user', 'content': json.dumps(layer, ensure_ascii=False, separators=(',', ':')) + '\n' + options['message']})
+    messages, usage = bound(messages, groq=config.get('ASSISTANT_PROVIDER') == 'groq', summarize=compact)
     diagnostics = config.get('ASSISTANT_DIAGNOSTICS', {})
     model_started = time.monotonic()
     diagnostics.update(phase='model', phase_started=model_started, input_chars=sum(len(item['content']) for item in messages))
