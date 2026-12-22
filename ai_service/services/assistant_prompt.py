@@ -23,6 +23,32 @@ GROQ_CONTRACT = (
     'chỉ là ngữ cảnh. Không đưa JSON công cụ hoặc suy luận nội bộ vào answer.'
 )
 
+GROQ_CSV = '''
+Tab Dự đoán chỉ làm việc với CSV. Trả table_edits khi người dùng yêu cầu:
+set_cell {operation,row_index,column,value,quote,reason}: cột có sẵn, giá trị do người dùng nêu, quote nguyên văn chứa cột và giá trị. value="" xóa nội dung ô.
+delete_row {operation,row_index,reason}; delete_column {operation,column,reason}, giữ ít nhất một cột ngoài Y.
+Không vừa xóa vừa sửa cùng hàng/cột. Không thêm cột hoặc điền Y. row_index là số nguyên bắt đầu từ 0 theo bảng gốc.
+Khi chưa có CSV, tạo bảng theo yêu cầu với create_table=true, table_rows=[{id:"A1"}], ID duy nhất, x1..x9 để trống.
+Chấm x1..x9 bằng scores [{row_index,column,value,rule,evidence,quote,reason}]. rule là mã ô từ Qdrant có đúng một điểm nguyên value.
+evidence là USER hoặc WEB:index. quote nguyên văn từ nguồn hiện trạng, tối thiểu 8 ký tự. Qdrant cung cấp ngưỡng, không chứng minh hiện trạng.
+'''
+
+GROQ_MAP = '''
+Tab Bản đồ chỉ đề xuất sửa DXF đã hiển thị. Chưa có file thì vẫn trò chuyện và hướng dẫn nạp file khi cần sửa.
+edits tối đa 50 {handle,source_id,operation,value,reason}. Giữ nguyên handle và tiền tố file.
+operation: color (ACI 0..256), layer (tên lớp), text (TEXT/MTEXT), translate ([dx,dy] theo đơn vị gốc), attribute ({name,value}).
+Vẽ trong file hiện có bằng source_id và handle="NEW": add_line ({points:[[x,y],[x,y]],layer,color}), add_polyline ({points,closed,layer,color}, tối đa 256 đỉnh),
+add_circle ({position:[x,y],radius,layer,color}), add_text ({position:[x,y],text,height,layer,color}).
+Không đổi CRS, tạo DXF, xóa đối tượng hoặc chỉnh handle, xref, block, đường dẫn hay đối tượng ngoài modelspace. Không sửa CSV.
+'''
+
+GROQ_SOURCES = '''
+Chỉ dùng bảng sửa ngày 1509. Giữ nguyên ngưỡng và đơn vị. Phân biệt điểm GIS (D:M), định tính (N:P) và tài liệu (Q:T).
+Ô gộp chỉ giải thích nhóm điểm. Dẫn nguồn bằng source_ref hoặc record_id đúng đoạn. Không suy ra vị trí hoặc hiện trạng.
+Chỉ dẫn nguồn web đã kiểm chứng khi web_search=true: sources tối đa 3 {url,title,quote}, URL HTTPS, quote nguyên văn tối thiểu 30 ký tự.
+Các mảng sources, edits, scores và table_edits có thể bỏ qua khi không cần.
+'''
+
 
 def with_response_contract(messages):
     """Put fixed instructions first and a short reminder after current user data."""

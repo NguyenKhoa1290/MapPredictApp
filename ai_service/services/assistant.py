@@ -443,8 +443,13 @@ def preview(path, dxf, csv, options, config, resources=None):
     knowledge = retrieve(message, config)
     retrieved = time.monotonic()
     diagnostics.update(retrieval_ms=round((retrieved - dxf_ready) * 1000, 1), phase='context', phase_started=retrieved)
+    groq = config.get('ASSISTANT_PROVIDER') == 'groq'
     if knowledge['mode'] == 'local_document':
         rubric = Path(config['ASSISTANT_RUBRIC']).read_text(encoding='utf-8-sig')
+        if groq:
+            from .knowledge import select_sources
+            source = {'id': 'local', 'payload': {'page_content': rubric}}
+            rubric = '\n'.join(point['payload']['page_content'] for point in select_sources([source], message))
         catalog = rules(rubric)
     else:
         rubric, catalog = '', {}
@@ -456,7 +461,6 @@ def preview(path, dxf, csv, options, config, resources=None):
     # Column names are sent once, including all custom fields and prediction Y.
     # Positional values avoid repeating long column names for every CSV row.
     values = [[row.get(column, '') for column in columns] for row in rows]
-    groq = config.get('ASSISTANT_PROVIDER') == 'groq'
     if groq:
         # Canonical integer cells lose no text when represented as JSON numbers.
         # Preserve padded IDs, decimal formatting and all other values as strings.
@@ -468,13 +472,20 @@ def preview(path, dxf, csv, options, config, resources=None):
                'columns': columns, 'row_format': 'positional_arrays' if groq else 'values_in_columns_order',
                'source_crs': options.get('crs', ''), 'web_search': options.get('web') == 'true'}
     prompt_file = config.get('ASSISTANT_PROMPT')
-    instructions = Path(prompt_file).read_text(encoding='utf-8-sig') if prompt_file else PROMPT
+    if groq and context['scope'] in ('map', 'prediction'):
+        from .assistant_prompt import GROQ_CSV, GROQ_MAP, GROQ_SOURCES
+        instructions = (GROQ_MAP if context['scope'] == 'map' else GROQ_CSV) + GROQ_SOURCES
+    else:
+        instructions = Path(prompt_file).read_text(encoding='utf-8-sig') if prompt_file else PROMPT
     system = instructions + '\nTÀI LIỆU THAM KHẢO\n' + rubric
-    system += '\nDXF: đối chiếu handle_prefix trong dxf.files để biết handle thuộc source_id nào, giữ nguyên handle có tiền tố file khi đề xuất sửa.'
-    row_values = 'rows[i]' if groq else 'rows[i].values'
-    system += f'\nCSV: rows chứa toàn bộ bảng, {row_values} theo thứ tự columns. row_index là chỉ số gốc bắt đầu từ 0. Đọc đủ mọi dòng. Chỉ đề xuất thao tác đủ căn cứ, không trùng hoặc xung đột.'
+    if context['scope'] != 'prediction':
+        system += '\nDXF: đối chiếu handle_prefix trong dxf.files để biết handle thuộc source_id nào, giữ nguyên handle có tiền tố file khi đề xuất sửa.'
+    if context['scope'] != 'map':
+        row_values = 'rows[i]' if groq else 'rows[i].values'
+        system += f'\nCSV: rows chứa toàn bộ bảng, {row_values} theo thứ tự columns. row_index là chỉ số gốc bắt đầu từ 0. Đọc đủ mọi dòng. Chỉ đề xuất thao tác đủ căn cứ, không trùng hoặc xung đột.'
     system += '\nKẾT THÚC TÀI LIỆU. Trả JSON đúng schema, row_index và điểm/màu value là số nguyên, rule là mã ô như L9, không phải cả mô tả. Chưa áp dụng bất kỳ thay đổi nào.'
-    system += '\nTách nguồn tiêu chí và hiện trạng: rule lấy từ Qdrant, còn evidence=USER/DXF/WEB cùng quote nguyên văn phải chứng minh hiện trạng của ô đất. Không dùng mô tả ngưỡng Qdrant làm bằng chứng hiện trạng. Nếu người dùng cung cấp hiện trạng thì evidence=USER và quote là một đoạn nguyên văn trong yêu cầu của họ.'
+    if not groq or context['scope'] == 'legacy':
+        system += '\nTách nguồn tiêu chí và hiện trạng: rule lấy từ Qdrant, còn evidence=USER/DXF/WEB cùng quote nguyên văn phải chứng minh hiện trạng của ô đất. Không dùng mô tả ngưỡng Qdrant làm bằng chứng hiện trạng. Nếu người dùng cung cấp hiện trạng thì evidence=USER và quote là một đoạn nguyên văn trong yêu cầu của họ.'
     request_context = json.dumps(context, ensure_ascii=False, separators=(',', ':'))
     if len(request_context) > (32 * 1024 * 1024 if csv else 150_000):
         raise PredictionError('CONTEXT_TOO_LARGE', 'Ngữ cảnh vượt giới hạn xử lý, dữ liệu chưa được cắt hoặc thay đổi')
