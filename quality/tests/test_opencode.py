@@ -124,3 +124,23 @@ class OpenCodeTests(unittest.TestCase):
         self.assertNotIn('example-key', json.dumps(observed))
         self.assertIsNone(groq.latest({**llm, 'api_key': 'rotated'}))
         self.assertIsNone(groq.latest({**llm, 'model': groq.MODELS[0]['id']}))
+
+    def test_groq_reference_question_omits_csv_and_keeps_complete_sources(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = {'AI_SETTINGS_FILE': str(Path(folder) / 'settings.json'), 'ASSISTANT_EMBEDDING_MODEL': 'test'}
+            opencode.configure(config, {'api_key': 'test', 'model': groq.MODELS[0]['id']}, 'groq')
+            csv = b'id,x1\n' + b'TABLE_PRIVATE_VALUE,1\n' * 338
+            records = [{'id': 'oversized', 'content': 'x' * 24000},
+                       {'id': 'usable', 'content': 'Complete source D3:F3 <2m'}]
+            proposal = {'answer': 'Preview', 'table_edits': [{'operation': 'delete_row', 'row_index': 0}]}
+            with patch.object(assistant, 'call_model', return_value=proposal) as call, \
+                    patch.object(assistant, 'retrieve', return_value={'mode': 'keyword', 'records': records}):
+                result = assistant.preview(Path(folder), b'', csv,
+                                           {'scope': 'prediction', 'message': 'Giải thích ngưỡng x1'}, config)
+            sent = json.dumps(call.call_args.args[0])
+            self.assertIn('Complete source D3:F3 <2m', sent)
+            self.assertNotIn('oversized', sent)
+            self.assertNotIn('TABLE_PRIVATE_VALUE', sent)
+            self.assertEqual(result['row_count'], 338)
+            self.assertIsNone(result['token'])
+            self.assertIn('vượt ngân sách', result['answer'])

@@ -17,7 +17,7 @@ from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
 from shared.tabular import PredictionError, read_csv
 from .assistant_sources import normalized, verify_source
-from .knowledge import retrieve
+from .knowledge import requested_criteria, retrieve, source_sections, tokens
 
 EPHEMERAL_KEY = secrets.token_hex(32)
 MAX_FILE = 12 * 1024 * 1024
@@ -451,17 +451,32 @@ def preview(path, dxf, csv, options, config, resources=None):
     retrieved = time.monotonic()
     diagnostics.update(retrieval_ms=round((retrieved - dxf_ready) * 1000, 1), phase='context', phase_started=retrieved)
     groq = config.get('ASSISTANT_PROVIDER') == 'groq'
+    normalized_message = ' '.join(tokens(message))
+    reference_only = (
+        groq and options.get('scope') == 'prediction'
+        and bool(requested_criteria(message) or re.search(r'\b(?:cac|9|toan bo) tieu chi\b', normalized_message))
+        and bool(re.search(r'\b(?:la gi|giai thich|liet ke|tra cuu|nguong|quy tac|so sanh)\b', normalized_message))
+        and not re.search(r'\b(?:dien|ghi|sua|xoa|tao|them|cap nhat|gan|ap dung|cham diem cho)\b',
+                          normalized_message.replace('sua ngay 1509', ''))
+    )
+    references = []
     if knowledge['mode'] == 'local_document':
         rubric = Path(config['ASSISTANT_RUBRIC']).read_text(encoding='utf-8-sig')
         if groq:
             from .knowledge import select_sources
             source = {'id': 'local', 'payload': {'page_content': rubric}}
-            rubric = '\n'.join(point['payload']['page_content'] for point in select_sources([source], message))
+            references = [point['payload']['page_content'] for point in select_sources([source], message)]
+            rubric = '\n'.join(references)
         catalog = rules(rubric)
     else:
         rubric, catalog = '', {}
         for record in knowledge['records']:
-            rubric += '\nQDRANT:' + record['id'] + '\n' + record['content'] + '\n'
+            prefix = '\nQDRANT:' + record['id'] + '\n'
+            rubric += prefix + record['content'] + '\n'
+            if groq:
+                point = {'id': record['id'], 'payload': {'page_content': record['content']}}
+                sections = [section['payload']['page_content'] for _, section in source_sections(point)]
+                references.extend(prefix + content + '\n' for content in sections or [record['content']])
             for key, rule in rules(record['content']).items():
                 catalog[key] = {**rule, 'qdrant_id': record['id']}
     columns = read_csv(csv, 10000, allow_empty=True, with_columns=True)[1] if csv else list(dict.fromkeys(key for row in rows for key in row))
@@ -501,7 +516,7 @@ def preview(path, dxf, csv, options, config, resources=None):
         instructions = (GROQ_MAP if context['scope'] == 'map' else GROQ_CSV) + GROQ_SOURCES
     else:
         instructions = Path(prompt_file).read_text(encoding='utf-8-sig') if prompt_file else PROMPT
-    system = instructions + '\nTÀI LIỆU THAM KHẢO\n' + rubric
+    system = instructions
     if context['scope'] != 'prediction':
         system += '\nDXF: đối chiếu handle_prefix trong dxf.files để biết handle thuộc source_id nào, giữ nguyên handle có tiền tố file khi đề xuất sửa.'
     if context['scope'] != 'map':
@@ -509,10 +524,15 @@ def preview(path, dxf, csv, options, config, resources=None):
         system += f'\nCSV: rows chứa toàn bộ bảng, {row_values} theo thứ tự columns. row_index là chỉ số gốc bắt đầu từ 0. Đọc đủ mọi dòng. Chỉ đề xuất thao tác đủ căn cứ, không trùng hoặc xung đột.'
         if score_columns:
             system += ' Phần tử cuối mỗi dòng là chuỗi điểm; từng ký tự ứng với một cột trong score_columns, A là 10 và - là ô trống. Dùng tên cột gốc khi đề xuất sửa.'
-    system += '\nKẾT THÚC TÀI LIỆU. Trả JSON đúng schema, row_index và điểm/màu value là số nguyên, rule là mã ô như L9, không phải cả mô tả. Chưa áp dụng bất kỳ thay đổi nào.'
+    system += '\nTrả JSON đúng schema, row_index và điểm/màu value là số nguyên, rule là mã ô như L9, không phải cả mô tả. Chưa áp dụng bất kỳ thay đổi nào.'
     if not groq or context['scope'] == 'legacy':
         system += '\nTách nguồn tiêu chí và hiện trạng: rule lấy từ Qdrant, còn evidence=USER/DXF/WEB cùng quote nguyên văn phải chứng minh hiện trạng của ô đất. Không dùng mô tả ngưỡng Qdrant làm bằng chứng hiện trạng. Nếu người dùng cung cấp hiện trạng thì evidence=USER và quote là một đoạn nguyên văn trong yêu cầu của họ.'
-    request_context = json.dumps(context, ensure_ascii=False, separators=(',', ':'))
+    if reference_only:
+        from .assistant_prompt import GROQ_SOURCES
+        system = 'Chỉ giải thích tài liệu tiêu chí bằng tiếng Việt. Không đề xuất thay đổi dữ liệu. ' + GROQ_SOURCES
+        request_context = ''
+    else:
+        request_context = json.dumps(context, ensure_ascii=False, separators=(',', ':'))
     if len(request_context) > (32 * 1024 * 1024 if csv else 150_000):
         raise PredictionError('CONTEXT_TOO_LARGE', 'Ngữ cảnh vượt giới hạn xử lý, dữ liệu chưa được cắt hoặc thay đổi')
     history = options.get('history', [])[-6:]
@@ -524,10 +544,36 @@ def preview(path, dxf, csv, options, config, resources=None):
     if remaining <= 5:
         raise PredictionError('ASSISTANT_TIMEOUT', 'Tra cứu dữ liệu quá thời gian, hãy thử lại', 503)
     from .assistant_context import bound
+    omitted_references = 0
+    if groq and references:
+        from .assistant_context import GROQ_INPUT_LIMIT, estimate
+        reference_heading = '\nTÀI LIỆU THAM KHẢO\n'
+        base = [dict(messages[0], content=system + reference_heading), messages[-1]]
+        _, base_usage = bound(base, groq=True)
+        available = GROQ_INPUT_LIMIT - base_usage['used']
+        included = []
+        for reference in references:
+            cost = estimate(reference + '\n')
+            if cost <= available:
+                included.append(reference)
+                available -= cost
+        omitted_references = len(references) - len(included)
+        rubric = '\n'.join(included)
+        if omitted_references:
+            sent_rules = rules(rubric)
+            catalog = {key: rule for key, rule in catalog.items()
+                       if sent_rules.get(key) == {name: value for name, value in rule.items() if name != 'qdrant_id'}}
+        if not included and reference_only:
+            raise PredictionError('CONTEXT_TOO_LARGE', 'Đoạn tài liệu tìm được vượt ngân sách Groq. Hãy hỏi riêng từng tiêu chí hoặc phân nhóm', 400)
+    messages[0]['content'] += '\nTÀI LIỆU THAM KHẢO\n' + rubric
     messages, context_usage = bound(messages, groq=groq)
     model_started = time.monotonic()
     diagnostics.update(phase='model', phase_started=model_started, input_chars=sum(len(item['content']) for item in messages))
     result = call_model(messages, {**config, 'ASSISTANT_CALL_TIMEOUT': min(call_timeout, remaining)})
+    if reference_only:
+        result = {'answer': result['answer'], 'sources': result.get('sources', [])}
+    if omitted_references:
+        result['answer'] += '\n\nMột số đoạn nguồn vượt ngân sách của lượt này. Hãy hỏi riêng tiêu chí còn thiếu để xem thêm.'
     model_ready = time.monotonic()
     diagnostics.update(model_ms=round((model_ready - model_started) * 1000, 1), phase='validate', phase_started=model_ready)
     sources = [verify_source(source) for source in (result.get('sources') or [])[:3]
