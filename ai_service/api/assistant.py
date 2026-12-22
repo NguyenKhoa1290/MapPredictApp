@@ -91,7 +91,7 @@ def status():
                                    for key in modes],
                          'retrieval': 'qdrant_keyword',
                          'features': ['dxf_references', 'dxf_gzip', 'full_csv'],
-                         'model': current_app.config['ASSISTANT_MODEL'], 'apply': 'preview_required',
+                         'model': modes['fast']['model'], 'apply': 'preview_required',
                          'service': current_app.config.get('ASSISTANT_ROLE', 'web'),
                          'collection': current_app.config.get('ASSISTANT_QDRANT_COLLECTION')
                          if current_app.config.get('ASSISTANT_QDRANT_URL') else None})

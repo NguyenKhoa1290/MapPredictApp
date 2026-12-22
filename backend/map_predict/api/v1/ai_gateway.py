@@ -80,7 +80,7 @@ def admin_state():
 
 @ai_gateway.post('/api/v1/ai-admin/<path:action>')
 def admin_action(action):
-    if action not in ('login', 'logout', 'settings') and not (
+    if action not in ('login', 'logout', 'settings', 'opencode', 'groq') and not (
             action.startswith('tools/') and '/' not in action.removeprefix('tools/')):
         raise PredictionError('UNKNOWN_ACTION', 'Thao tác chưa được hỗ trợ', 404)
     return assistant_gateway.forward(action, admin=True)

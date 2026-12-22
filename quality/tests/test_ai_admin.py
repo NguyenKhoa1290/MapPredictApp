@@ -125,6 +125,25 @@ class AiAdminTests(unittest.TestCase):
             self.assertEqual(web.get('/api/v1/ai-admin/state').status_code, 401)
             forward.assert_called_once_with('state', admin=True)
 
+    def test_groq_model_selection_is_forwarded_and_requires_admin_csrf(self):
+        from backend.map_predict.services import assistant_gateway
+        web = create_app({**self.config, 'ASSISTANT_SERVICE_URL': 'http://private.test'}).test_client()
+        model = 'openai/gpt-oss-120b'
+        body = {'api_key': 'private-groq-test-key', 'model': model}
+        path = '/api/v1/ai-admin/groq'
+        with patch.object(assistant_gateway, 'forward', return_value=({'error': 'service login required'}, 401)) as forward:
+            self.assertEqual(web.post(path, json=body).status_code, 401)
+            forward.assert_called_once_with('groq', admin=True)
+        self.assertEqual(self.client.post(path, json=body, headers=self.headers).status_code, 401)
+        self.login()
+        self.assertEqual(self.client.post(path, json=body, headers=self.headers).status_code, 403)
+        saved = self.post('groq', body)
+        self.assertEqual(saved.status_code, 200, saved.json)
+        self.assertNotIn(body['api_key'], saved.text)
+        state = self.client.get('/api/v1/ai-admin/state', headers=self.headers).json['data']
+        self.assertIn(model, {item['id'] for item in state['groq_models']})
+        self.assertEqual(state['settings']['llm']['model'], model)
+
     def test_embedding_tools_require_session_and_unload_after_request(self):
         self.assertEqual(self.client.post('/api/v1/ai-admin/tools/embedding-test', json={'text': 'test'}, headers=self.headers).status_code, 401)
         self.login()
