@@ -240,17 +240,23 @@ def call_model(messages, config, *, response_kind='assistant'):
             if len(response_body) > MAX_MODEL_RESPONSE_BYTES:
                 raise ValueError('Model response exceeded limit, no partial proposal accepted')
             payload = json.loads(response_body)
+            if groq:
+                from .groq import observe
+                observe(config, response.headers, response.status, payload.get('usage'))
         from .assistant_json import model_result, json_object
         content = payload['choices'][0]['message']['content']
         return json_object(content) if response_kind == 'filters' else model_result(content)
     except HTTPError as error:
         if groq:
-            messages = {
+            from .groq import observe
+            retry = observe(config, error.headers or {}, error.code)
+            notices = {
                 401: 'Khóa API Groq bị từ chối. Kiểm tra khóa trong trang quản trị',
                 413: 'Dữ liệu gửi đến Groq quá lớn. Hãy thu hẹp phạm vi cần xử lý',
-                429: 'Đã chạm hạn mức Groq. Hãy chờ khoảng một phút rồi thử lại',
+                429: f'Đã chạm hạn mức Groq. Hãy thử lại sau {retry} giây' if retry
+                     else 'Đã chạm hạn mức Groq. Hãy thử lại sau',
             }
-            raise PredictionError('GROQ_UNAVAILABLE', messages.get(error.code, 'Groq chưa trả lời được. Hãy thử lại sau'), error.code) from None
+            raise PredictionError('GROQ_UNAVAILABLE', notices.get(error.code, 'Groq chưa trả lời được. Hãy thử lại sau'), error.code) from None
         if config.get('ASSISTANT_PROVIDER') == 'opencode':
             raise PredictionError('OPENCODE_UNAVAILABLE',
                 'OpenCode đã giới hạn lượt dùng model miễn phí. Kiểm tra quyền sử dụng hoặc hạn mức trong tài khoản OpenCode'

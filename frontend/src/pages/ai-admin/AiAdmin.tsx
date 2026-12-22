@@ -10,13 +10,23 @@ async function readAdminResponse(response: Response) {
 }
 
 type Model = { label: string; provider: 'gemini' | 'compatible'; model: string; url: string; api_key?: string; has_api_key?: boolean; clear_api_key?: boolean };
-type FreeModel = { id: string; name: string };
-type Settings = { models: Record<'fast' | 'smart', Model>; embedding: { url: string; model: string }; llm?: { provider: 'groq' | 'opencode'; model: string; has_api_key?: boolean; free_models: FreeModel[] } };
+type ModelOption = { id: string; name: string };
+type Settings = { models: Record<'fast' | 'smart', Model>; embedding: { url: string; model: string }; llm?: { provider: 'groq' | 'opencode'; model: string; has_api_key?: boolean } };
+type Quota = { limit: number | null; remaining: number | null; reset_at: number | null };
+type GroqUsage = {
+  model: string; observed_at: number; status: number; requests: Quota; tokens: Quota; retry_at: number | null;
+  usage?: { prompt_tokens?: number; completion_tokens?: number };
+};
 type Pool = { accounts: { id: string; label: string; email?: string | null; models?: string[]; checked_at?: number; rotated_at?: number; rotation_checked_at?: number; renewal_state?: 'renewed' | 'not_renewed' | null; refresh_attempt_at?: number; status: string; usage?: { current_5h?: { used_percent: number | null; reset_at?: string }; weekly?: { used_percent: number | null; reset_at?: string } } }[]; unavailable?: boolean;
   maintenance?: { poll_interval_seconds: number; rotate_interval_seconds: number; repair_cooldown_seconds: number } };
-type State = { csrf: string; settings: Settings; gemini: { state: string; checked_at?: number; rotated_at?: number }; account_pool?: Pool; pro_access?: { configured: boolean }; services: string[]; embedding_enabled?: boolean };
+type State = { csrf: string; settings: Settings; gemini: { state: string; checked_at?: number; rotated_at?: number }; account_pool?: Pool; pro_access?: { configured: boolean }; services: string[]; embedding_enabled?: boolean; groq_models?: ModelOption[]; groq_usage?: GroqUsage | null };
 const accountLabels: Record<string, string> = { ready: 'Còn quota', exhausted: 'Hết quota', not_checked: 'Chưa kiểm tra', needs_login: 'Cần đăng nhập lại', needs_attention: 'Cần kiểm tra cookie và quyền Argon', unavailable: 'Chưa xác minh được quota', model_unavailable: 'Chưa xác minh quyền dùng Argon' };
 const date = (value?: number) => value ? new Date(value * 1000).toLocaleString('vi-VN') : 'Chưa có';
+const number = (value: number) => value.toLocaleString('vi-VN');
+function quotaText(quota: Quota) {
+  const remaining = quota.remaining === null ? 'Chưa có số liệu' : number(quota.remaining);
+  return quota.limit === null ? remaining : `${remaining} / ${number(quota.limit)}`;
+}
 const adminTabs = [
   { id: 'models', label: 'Model' },
   { id: 'accounts', label: 'Tài khoản Thông minh' },
@@ -41,13 +51,17 @@ export function AiAdmin() {
   const [result, setResult] = useState('');
   const [busy, setBusy] = useState(false);
   const [groqKey, setGroqKey] = useState('');
+  const [groqModel, setGroqModel] = useState('');
   const groqConfigured = settings?.llm?.provider === 'groq' && settings.llm.has_api_key;
+  const savedGroqModel = groqConfigured ? settings?.llm?.model : undefined;
+  const selectedGroqModel = groqModel || savedGroqModel || state?.groq_models?.[0]?.id || '';
+  const groqUsage = state?.groq_usage?.model === savedGroqModel ? state?.groq_usage : null;
   const visibleTabs = settings?.llm ? adminTabs.filter(item => item.id === 'models' || item.id === 'embedding') : adminTabs;
   const [loading, setLoading] = useState(true);
   function clearSession() {
     cookieReadVersion.current++;
     setState(null); setSettings(null); setProCookie(''); setProPasscode('');
-    setPassword(''); setResult(''); setAccountEditor(false); setGroqKey('');
+    setPassword(''); setResult(''); setAccountEditor(false); setGroqKey(''); setGroqModel('');
   }
   function editAccount(identifier = '') {
     cookieReadVersion.current++;
@@ -77,13 +91,14 @@ export function AiAdmin() {
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, []);
-  const pollSeconds = state?.account_pool?.maintenance?.poll_interval_seconds;
+  const pollGroq = Boolean(groqConfigured && tab === 'models');
+  const pollSeconds = pollGroq ? 15 : state?.account_pool?.maintenance?.poll_interval_seconds;
   useEffect(() => {
     if (!state?.csrf || !pollSeconds || busy) return;
     let active = true;
     let polling = false;
     const controller = new AbortController();
-    const timer = window.setInterval(async () => {
+    async function refreshState() {
       if (polling) return;
       polling = true;
       try {
@@ -92,12 +107,15 @@ export function AiAdmin() {
         if (response.status === 401) { clearSession(); return; }
         if (!response.ok) return;
         const payload = await readAdminResponse(response);
-        if (active) setState(previous => previous ? { ...previous, account_pool: payload.data.account_pool, gemini: payload.data.gemini } : null);
+        if (active) setState(previous => previous ? { ...previous, account_pool: payload.data.account_pool,
+          gemini: payload.data.gemini, groq_usage: payload.data.groq_usage } : null);
       } catch { /* Keep the last state during a transient connection failure. */ }
       finally { polling = false; }
-    }, pollSeconds * 1000);
+    }
+    if (pollGroq) void refreshState();
+    const timer = window.setInterval(refreshState, pollSeconds * 1000);
     return () => { active = false; controller.abort(); window.clearInterval(timer); };
-  }, [state?.csrf, pollSeconds, busy]);
+  }, [state?.csrf, pollSeconds, pollGroq, busy, savedGroqModel]);
   async function action(work: () => Promise<void>) {
     if (busy) return;
     setBusy(true); setNotice('');
@@ -151,19 +169,36 @@ export function AiAdmin() {
       </div>
       <div role="tabpanel" id="admin-panel-models" aria-labelledby="admin-tab-models" hidden={tab !== 'models'}>
       <form className="admin-card" onSubmit={event => { event.preventDefault(); action(async () => {
-        const data: Settings = await api('groq', { api_key: groqKey.trim(), model: 'openai/gpt-oss-20b' });
-        setSettings(data); setState(previous => previous ? { ...previous, settings: data } : null);
-        setGroqKey(''); setNotice('Đã lưu model Groq');
+        const data: Settings = await api('groq', { api_key: groqKey.trim(), model: selectedGroqModel });
+        setSettings(data); setState(previous => previous ? { ...previous, settings: data, groq_usage: null } : null);
+        setGroqKey(''); setGroqModel(''); setNotice('Đã lưu model Groq');
       }); }}>
         <h2>Groq</h2>
-        <p className="admin-help">Model GPT-OSS 20B</p>
+        <label>Model<select required value={selectedGroqModel} onChange={event => setGroqModel(event.target.value)} disabled={busy}>
+          {(state.groq_models || []).map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
+        </select></label>
         <label>API key<input type="password" autoComplete="new-password" value={groqKey} disabled={busy}
           required={!groqConfigured}
           placeholder={groqConfigured ? 'Đã lưu khóa, để trống để giữ lại' : 'Nhập API key Groq'}
           onChange={event => setGroqKey(event.target.value)} /></label>
-        <div className="admin-actions"><button className="button primary" disabled={busy}>Lưu Groq</button>
-          <button className="button" type="button" disabled={busy || !groqConfigured} onClick={() => action(() => tool('model-test'))}>Kiểm tra kết nối</button></div>
+        <div className="admin-actions"><button className="button primary" disabled={busy || !selectedGroqModel}>Lưu Groq</button>
+          <button className="button" type="button" disabled={busy || !groqConfigured || selectedGroqModel !== savedGroqModel || Boolean(groqKey.trim())} onClick={() => action(() => tool('model-test'))}>Kiểm tra kết nối</button></div>
       </form>
+      {groqConfigured && <section className="admin-card" aria-label="Hạn mức Groq">
+        <h2>Hạn mức Groq</h2>
+        {groqUsage ? <>
+          <p className="admin-help">{state.groq_models?.find(model => model.id === savedGroqModel)?.name || savedGroqModel} · Ghi nhận lúc {date(groqUsage.observed_at)} (HTTP {groqUsage.status})</p>
+          <dl className="admin-quota">
+            <div><dt>Yêu cầu còn lại trong ngày</dt><dd>{quotaText(groqUsage.requests)}</dd>
+              {groqUsage.requests.reset_at && <dd>Đặt lại lúc {date(groqUsage.requests.reset_at)}</dd>}</div>
+            <div><dt>Token còn lại trong phút</dt><dd>{quotaText(groqUsage.tokens)}</dd>
+              {groqUsage.tokens.reset_at && <dd>Đặt lại lúc {date(groqUsage.tokens.reset_at)}</dd>}</div>
+            {groqUsage.usage?.prompt_tokens !== undefined && <div><dt>Token lượt gần nhất</dt>
+              <dd>{number(groqUsage.usage.prompt_tokens)} vào · {number(groqUsage.usage.completion_tokens ?? 0)} ra</dd></div>}
+          </dl>
+          {groqUsage.retry_at && <p>Groq cho phép thử lại từ {date(groqUsage.retry_at)}</p>}
+        </> : <p className="admin-help">Số liệu xuất hiện sau lượt chat hoặc lần kiểm tra kết nối tiếp theo.</p>}
+      </section>}
       {!settings.llm && <form onSubmit={event => { event.preventDefault(); action(async () => {
         await saveSettings('models');
       }); }}>

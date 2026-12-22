@@ -7,10 +7,9 @@ from urllib.error import HTTPError
 from urllib.request import Request, ProxyHandler, build_opener
 
 from shared.tabular import PredictionError
+from .groq import BASE as GROQ_BASE, MODELS as GROQ_MODELS
 
 BASE = 'https://opencode.ai/zen/v1'
-GROQ_BASE = 'https://api.groq.com/openai/v1'
-GROQ_MODELS = [{'id': 'openai/gpt-oss-20b', 'name': 'GPT-OSS 20B'}]
 
 
 def free_models(key):

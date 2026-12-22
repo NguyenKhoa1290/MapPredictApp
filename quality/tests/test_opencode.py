@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
-from ai_service.services import ai_settings, opencode, assistant
+from ai_service.services import ai_settings, groq, opencode, assistant
 from ai_service.services.assistant_context import bound, GROQ_OUTPUT_LIMIT
 from shared.tabular import PredictionError
 
@@ -106,3 +106,21 @@ class OpenCodeTests(unittest.TestCase):
             self.assertEqual(sent['rows'], [['001', '12.0', '2A'], ['002', 'other', '-3']])
             self.assertEqual(result['table_edits'][0]['column'], 'x2')
             self.assertTrue(result['token'])
+
+    def test_groq_quota_uses_headers_for_the_selected_model_and_key(self):
+        model = groq.MODELS[1]['id']
+        config = {'ASSISTANT_MODEL': model, 'ASSISTANT_API_KEY': 'example-key'}
+        headers = {'x-ratelimit-limit-requests': '100', 'x-ratelimit-remaining-requests': '97',
+                   'x-ratelimit-limit-tokens': '8000', 'x-ratelimit-remaining-tokens': '50',
+                   'x-ratelimit-reset-tokens': '5.25s', 'x-ratelimit-reset-requests': '2m59.5s', 'retry-after': '6'}
+        with patch.object(groq.time, 'time', return_value=100):
+            self.assertEqual(groq.observe(config, headers, 429, {'prompt_tokens': 750}), 6)
+        llm = {'provider': 'groq', 'model': model, 'api_key': 'example-key'}
+        observed = groq.latest(llm)
+        self.assertEqual(observed['requests'], {'limit': 100, 'remaining': 97, 'reset_at': 279.5})
+        self.assertEqual(observed['tokens'], {'limit': 8000, 'remaining': 50, 'reset_at': 105.25})
+        self.assertEqual(observed['usage'], {'prompt_tokens': 750})
+        self.assertEqual(observed['retry_at'], 106)
+        self.assertNotIn('example-key', json.dumps(observed))
+        self.assertIsNone(groq.latest({**llm, 'api_key': 'rotated'}))
+        self.assertIsNone(groq.latest({**llm, 'model': groq.MODELS[0]['id']}))

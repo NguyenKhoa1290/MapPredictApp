@@ -137,9 +137,11 @@ def gemini_request(action='', body=None, accounts=False):
 
 @admin_api.get('/state')
 def state():
+    from ..services.groq import MODELS, latest
     settings = ai_settings.load(current_app.config)
     if settings.get('llm'):
         return jsonify(data={'csrf': g.admin_session['csrf'], 'settings': ai_settings.public(settings),
+                             'groq_models': MODELS, 'groq_usage': latest(settings['llm']),
                              'gemini': {'state': 'inactive'}, 'account_pool': {'accounts': []},
                              'services': ['web-portal', 'ai-assistant', 'qdrant'],
                              'embedding_enabled': current_app.config.get('ASSISTANT_EMBEDDING_ENABLED', False)})
@@ -152,6 +154,7 @@ def state():
     except Exception:
         accounts = {'accounts': [], 'unavailable': True}
     return jsonify(data={'csrf': g.admin_session['csrf'], 'settings': ai_settings.public(ai_settings.load(current_app.config)),
+                         'groq_models': MODELS,
                          'gemini': session, 'account_pool': accounts, 'pro_access': {'configured': ai_settings.has_passcode(current_app.config)}, 'chatbot_retrieval': 'qdrant_keyword',
                          'embedding_enabled': current_app.config.get('ASSISTANT_EMBEDDING_ENABLED', False),
                          'services': ['web-portal', 'ai-assistant', 'gemini-session', 'qdrant', 'web-gateway', 'cloudflare-tunnel']

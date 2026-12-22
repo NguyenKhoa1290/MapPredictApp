@@ -136,6 +136,26 @@
     line-height: 1.7;
 }
 
+.admin-quota {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+    gap: 16px;
+    margin: 16px 0 0;
+}
+
+.admin-quota dt {
+    font-size: .9rem;
+}
+
+.admin-quota dd {
+    margin: 4px 0 0;
+    font-variant-numeric: tabular-nums;
+}
+
+.admin-quota dd:first-of-type {
+    font-weight: 600;
+}
+
 .admin-notice {
     border-left: 3px solid #16835b;
     padding: 14px 18px;
