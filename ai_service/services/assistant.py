@@ -461,16 +461,33 @@ def preview(path, dxf, csv, options, config, resources=None):
     # Column names are sent once, including all custom fields and prediction Y.
     # Positional values avoid repeating long column names for every CSV row.
     values = [[row.get(column, '') for column in columns] for row in rows]
+    row_format = 'values_in_columns_order'
+    context_columns = columns
+    score_columns = []
     if groq:
         # Canonical integer cells lose no text when represented as JSON numbers.
         # Preserve padded IDs, decimal formatting and all other values as strings.
         selected = [[int(cell) if isinstance(cell, str) and re.fullmatch(r'0|-?[1-9][0-9]{0,14}', cell) else cell
                      for cell in row] for row in values]
+        row_format = 'positional_arrays'
+        # A fixed-width score field avoids a JSON separator token at every score.
+        score_code = {**{number: str(number) for number in range(1, 10)}, 10: 'A', '': '-'}
+        score_indexes = [index for index, column in enumerate(columns)
+                         if re.fullmatch(r'x[1-9]', column) and all(row[index] in score_code for row in selected)]
+        if len(score_indexes) > 1:
+            score_columns = [columns[index] for index in score_indexes]
+            other_indexes = [index for index in range(len(columns)) if index not in score_indexes]
+            context_columns = [columns[index] for index in other_indexes]
+            selected = [[*[row[index] for index in other_indexes],
+                         ''.join(score_code[row[index]] for index in score_indexes)] for row in selected]
+            row_format = 'positional_arrays_with_scores'
     else:
         selected = [{'row_index': index, 'values': row} for index, row in enumerate(values)]
     context = {'scope': options.get('scope', 'legacy'), 'dxf': summary, 'rows': selected, 'row_count': len(rows),
-               'columns': columns, 'row_format': 'positional_arrays' if groq else 'values_in_columns_order',
+               'columns': context_columns, 'row_format': row_format,
                'source_crs': options.get('crs', ''), 'web_search': options.get('web') == 'true'}
+    if score_columns:
+        context['score_columns'] = score_columns
     prompt_file = config.get('ASSISTANT_PROMPT')
     if groq and context['scope'] in ('map', 'prediction'):
         from .assistant_prompt import GROQ_CSV, GROQ_MAP, GROQ_SOURCES
@@ -483,6 +500,8 @@ def preview(path, dxf, csv, options, config, resources=None):
     if context['scope'] != 'map':
         row_values = 'rows[i]' if groq else 'rows[i].values'
         system += f'\nCSV: rows chứa toàn bộ bảng, {row_values} theo thứ tự columns. row_index là chỉ số gốc bắt đầu từ 0. Đọc đủ mọi dòng. Chỉ đề xuất thao tác đủ căn cứ, không trùng hoặc xung đột.'
+        if score_columns:
+            system += ' Phần tử cuối mỗi dòng là chuỗi điểm; từng ký tự ứng với một cột trong score_columns, A là 10 và - là ô trống. Dùng tên cột gốc khi đề xuất sửa.'
     system += '\nKẾT THÚC TÀI LIỆU. Trả JSON đúng schema, row_index và điểm/màu value là số nguyên, rule là mã ô như L9, không phải cả mô tả. Chưa áp dụng bất kỳ thay đổi nào.'
     if not groq or context['scope'] == 'legacy':
         system += '\nTách nguồn tiêu chí và hiện trạng: rule lấy từ Qdrant, còn evidence=USER/DXF/WEB cùng quote nguyên văn phải chứng minh hiện trạng của ô đất. Không dùng mô tả ngưỡng Qdrant làm bằng chứng hiện trạng. Nếu người dùng cung cấp hiện trạng thì evidence=USER và quote là một đoạn nguyên văn trong yêu cầu của họ.'

@@ -89,3 +89,20 @@ class OpenCodeTests(unittest.TestCase):
         self.assertEqual(len(messages), 6)
         self.assertEqual(len(messages[1]['content']), 600)
         self.assertLess(usage['limit'], 8000)
+
+    def test_packed_score_columns_keep_original_names_for_edits(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = {'AI_SETTINGS_FILE': str(Path(folder) / 'settings.json'), 'ASSISTANT_EMBEDDING_MODEL': 'test'}
+            opencode.configure(config, {'api_key': 'test', 'model': opencode.GROQ_MODELS[0]['id']}, 'groq')
+            csv = b'id,x1,x2,custom\n001,2,10,12.0\n002,,3,other\n'
+            proposal = {'answer': 'Remove x2', 'table_edits': [{'operation': 'delete_column', 'column': 'x2'}]}
+            with patch.object(assistant, 'call_model', return_value=proposal) as call, \
+                    patch.object(assistant, 'retrieve', return_value={'mode': 'keyword', 'records': []}):
+                result = assistant.preview(Path(folder), b'', csv, {'scope': 'prediction', 'message': 'Delete x2'}, config)
+            user_message = call.call_args.args[0][-1]['content']
+            sent = json.JSONDecoder().raw_decode(user_message.split('\n', 1)[1])[0]
+            self.assertEqual(sent['columns'], ['id', 'custom'])
+            self.assertEqual(sent['score_columns'], ['x1', 'x2'])
+            self.assertEqual(sent['rows'], [['001', '12.0', '2A'], ['002', 'other', '-3']])
+            self.assertEqual(result['table_edits'][0]['column'], 'x2')
+            self.assertTrue(result['token'])
